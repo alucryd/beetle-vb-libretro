@@ -11,6 +11,10 @@
 
 #include "libretro_vr.h"
 #include "vb_games.h"
+#ifdef HAVE_ORE
+#include <strings.h>
+#include <smelt.h>
+#endif
 
 /* Forward declarations */
 void MDFN_LoadGameCheats(void *override);
@@ -712,7 +716,11 @@ extern "C" int StateAction(StateMem *sm, int load, int data_only)
 #define MEDNAFEN_CORE_NAME_MODULE "vb"
 #define MEDNAFEN_CORE_NAME "Beetle VB"
 #define MEDNAFEN_CORE_VERSION "v1.31.0"
+#ifdef HAVE_ORE
+#define MEDNAFEN_CORE_EXTENSIONS "vb|vboy|bin|ore"
+#else
 #define MEDNAFEN_CORE_EXTENSIONS "vb|vboy|bin"
+#endif
 #define MEDNAFEN_CORE_TIMING_FPS 50.27
 #define MEDNAFEN_CORE_GEOMETRY_BASE_W 384
 #define MEDNAFEN_CORE_GEOMETRY_BASE_H 224
@@ -989,6 +997,65 @@ static void check_variables(void)
 static uint16_t input_buf[MAX_PLAYERS];
 static uint16_t low_battery;
 
+#ifdef HAVE_ORE
+/* Read an ORE, oxyromon's ROM format, through libsmelt as the ROM it holds:
+   a malloc'd buffer the caller frees, or NULL with the reason logged. */
+static uint8_t *load_ore_rom(const char *path, size_t *size)
+{
+   struct smelt_ingot *ingot = NULL;
+   uint64_t logical = 0;
+   uint8_t *rom = NULL;
+   char platform[32];
+   size_t platform_len = sizeof(platform);
+
+   if (smelt_open(path, NULL, &ingot) != SMELT_OK ||
+         smelt_logical_size(ingot, &logical) != SMELT_OK ||
+         smelt_platform(ingot, platform, &platform_len) != SMELT_OK)
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "ORE %s: %s\n", path, smelt_last_error());
+      smelt_close(ingot);
+      return NULL;
+   }
+
+   if (strcmp(platform, "vb") != 0)
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "ORE %s is a %s ROM, which Beetle VB does not run\n", path, platform);
+      smelt_close(ingot);
+      return NULL;
+   }
+
+   /* Load() takes at most 16 MiB */
+   if (logical == 0 || logical > (1u << 24))
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "ORE %s holds %llu bytes, too many for a Virtual Boy ROM\n",
+               path, (unsigned long long)logical);
+      smelt_close(ingot);
+      return NULL;
+   }
+
+   rom = (uint8_t *)malloc((size_t)logical);
+   if (!rom || smelt_read(ingot, 0, rom, (size_t)logical) != SMELT_OK)
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "ORE %s: %s\n", path, rom ? smelt_last_error() : "out of memory");
+      free(rom);
+      rom = NULL;
+   }
+   smelt_close(ingot);
+   *size = (size_t)logical;
+   return rom;
+}
+
+static bool is_ore(const char *path)
+{
+   size_t len = path ? strlen(path) : 0;
+   return len >= 4 && strcasecmp(path + len - 4, ".ore") == 0;
+}
+#endif
+
 bool retro_load_game(const struct retro_game_info *info)
 {
    struct MDFN_PixelFormat pix_fmt;
@@ -1040,6 +1107,24 @@ bool retro_load_game(const struct retro_game_info *info)
    vb_vr_negotiate(environ_cb);
    stereo_screen = false;
 
+#ifdef HAVE_ORE
+   /* need_fullpath is off, so info->data holds the .ore's own bytes; the
+      frontend still passes the path, which is what libsmelt reads */
+   if (is_ore(info->path))
+   {
+      size_t rom_size = 0;
+      uint8_t *rom = load_ore_rom(info->path, &rom_size);
+      /* Load() copies the ROM into its own map */
+      int loaded = rom ? Load(rom, rom_size) : 0;
+      free(rom);
+      if (loaded <= 0)
+      {
+         vb_vr_unload();
+         return false;
+      }
+   }
+   else
+#endif
    if (Load((const uint8_t*)info->data, info->size) <= 0)
    {
       vb_vr_unload();

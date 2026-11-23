@@ -540,6 +540,20 @@ endif
 
 include Makefile.common
 
+# ORE support: make ORE=1 SMELT_DIR=/path/to/oxyromon/crates/smelt-rs, built with:
+#   (cd crates/smelt-rs && cargo build --release)
+# It is a Rust staticlib: build it for the host you link, and on linux only.
+ifeq ($(ORE),1)
+   ifeq ($(filter unix,$(platform)),)
+      $(error ORE=1 is wired for the unix target only; the other platforms need libsmelt's native-static-libs for their own libc)
+   else
+      SMELT_DIR ?= ../oxyromon/crates/smelt-rs
+      FLAGS += -DHAVE_ORE -I$(SMELT_DIR)/include
+      # libstd's own dependencies, from rustc --print native-static-libs
+      LDFLAGS += $(SMELT_DIR)/target/release/libsmelt.a -lpthread -ldl -lm -lrt -lutil
+   endif
+endif
+
 ifneq (,$(findstring msvc,$(platform)))
 WARNINGS :=
 else
